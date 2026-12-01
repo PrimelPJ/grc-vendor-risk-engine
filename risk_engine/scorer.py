@@ -29,10 +29,10 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 class RiskBand(str, Enum):
+    # Must stay in step with the risk_band enum in db/schema.sql.
     LOW      = "LOW"
     MEDIUM   = "MEDIUM"
     HIGH     = "HIGH"
-    CRITICAL = "CRITICAL"
 
 
 # ---------------------------------------------------------------------------
@@ -226,9 +226,7 @@ class VendorRiskScorer:
             return RiskBand.LOW
         if score >= 50:
             return RiskBand.MEDIUM
-        if score >= 25:
-            return RiskBand.HIGH
-        return RiskBand.CRITICAL
+        return RiskBand.HIGH
 
     def score(self, vendor_id: str, assessment_payload: dict) -> dict:
         """

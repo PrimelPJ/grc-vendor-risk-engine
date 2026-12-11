@@ -9,6 +9,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -43,45 +44,45 @@ type AssessmentRequest struct {
 type SecurityInput struct {
 	MFAEnforced   bool `json:"mfa_enforced"`
 	PenTested     bool `json:"pen_tested"`
-	VulnSLADays   int  `json:"vuln_sla_days"`
+	VulnSLADays   *int `json:"vuln_sla_days"` // pointer: omitted must not read as 0 (a perfect SLA)
 	SIEMDeployed  bool `json:"siem_deployed"`
 	ZeroTrustArch bool `json:"zero_trust_arch"`
 }
 
 type PrivacyInput struct {
-	NDPACompliant       bool `json:"ndpa_compliant"`
-	DPAAppointed        bool `json:"dpa_appointed"`
+	NDPACompliant        bool `json:"ndpa_compliant"`
+	DPAAppointed         bool `json:"dpa_appointed"`
 	CrossBorderTransfers bool `json:"cross_border_transfers"`
-	DataMinimization    bool `json:"data_minimization"`
+	DataMinimization     bool `json:"data_minimization"`
 }
 
 type ResilienceInput struct {
-	RTOHours int  `json:"rto_hours"`
-	RPOHours int  `json:"rpo_hours"`
+	RTOHours *int `json:"rto_hours"` // pointers: omitted must not read as 0 (instant recovery)
+	RPOHours *int `json:"rpo_hours"`
 	DRTested bool `json:"dr_tested"`
 }
 
 type ComplianceInput struct {
-	ISO27001   bool `json:"iso27001"`
-	SOC2Type2  bool `json:"soc2_type2"`
+	ISO27001     bool `json:"iso27001"`
+	SOC2Type2    bool `json:"soc2_type2"`
 	GDPRAdequate bool `json:"gdpr_adequate"`
 }
 
 type FinancialInput struct {
-	YearsOperating     int  `json:"years_operating"`
-	PublicCompany      bool `json:"public_company"`
+	YearsOperating      int  `json:"years_operating"`
+	PublicCompany       bool `json:"public_company"`
 	PublicBreachHistory bool `json:"public_breach_history"`
 }
 
 type AssessmentResponse struct {
-	AssessmentID    string             `json:"assessment_id"`
-	VendorID        string             `json:"vendor_id"`
-	CompositeScore  float64            `json:"composite_score"`
-	RiskBand        string             `json:"risk_band"`
-	DimensionScores map[string]float64 `json:"dimension_scores"`
+	AssessmentID    string              `json:"assessment_id"`
+	VendorID        string              `json:"vendor_id"`
+	CompositeScore  float64             `json:"composite_score"`
+	RiskBand        string              `json:"risk_band"`
+	DimensionScores map[string]float64  `json:"dimension_scores"`
 	Failures        map[string][]string `json:"failures"`
-	AssessedAt      time.Time          `json:"assessed_at"`
-	ReportURL       string             `json:"report_url,omitempty"`
+	AssessedAt      time.Time           `json:"assessed_at"`
+	ReportURL       string              `json:"report_url,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -128,8 +129,10 @@ func (h *handler) createAssessment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.db.InsertAssessment(ctx, resp); err != nil {
-		slog.ErrorContext(ctx, "Failed to persist assessment", "error", err)
-		// Non-fatal: return result even if DB write fails
+		// Do not hand out an assessment ID that GET can never find.
+		slog.ErrorContext(ctx, "Failed to persist assessment", "error", err, "request_id", reqID)
+		writeError(w, http.StatusInternalServerError, "could not store assessment", nil)
+		return
 	}
 
 	writeJSON(w, http.StatusCreated, resp)
@@ -190,7 +193,28 @@ func validateAssessmentRequest(req *AssessmentRequest) error {
 	if req.VendorID == "" {
 		return errors.New("vendor_id is required")
 	}
-	if req.Resilience.RPOHours > req.Resilience.RTOHours && req.Resilience.RTOHours > 0 {
+	// Same bounds as the Python models, so the scorer never sees a value it would reject.
+	checks := []struct {
+		name     string
+		v        *int
+		min, max int
+	}{
+		{"security.vuln_sla_days", req.Security.VulnSLADays, 0, 365},
+		{"resilience.rto_hours", req.Resilience.RTOHours, 0, 720},
+		{"resilience.rpo_hours", req.Resilience.RPOHours, 0, 720},
+	}
+	for _, c := range checks {
+		if c.v == nil {
+			return fmt.Errorf("%s is required", c.name)
+		}
+		if *c.v < c.min || *c.v > c.max {
+			return fmt.Errorf("%s must be between %d and %d", c.name, c.min, c.max)
+		}
+	}
+	if y := req.Financial.YearsOperating; y < 0 || y > 200 {
+		return errors.New("financial.years_operating must be between 0 and 200")
+	}
+	if *req.Resilience.RPOHours > *req.Resilience.RTOHours {
 		return errors.New("rpo_hours cannot exceed rto_hours")
 	}
 	return nil
